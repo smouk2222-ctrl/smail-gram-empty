@@ -486,14 +486,14 @@ async def payment_issues(message: Message):
         await message.answer("Неразобранных платёжных событий нет.")
         return
     await message.answer(
-        "Платёжные события для ручной проверки:\\n" +
-        "\\n".join(
+        "Платёжные события для ручной проверки:\n" +
+        "\n".join(
             f"#{row['id']} · TG {row['tg_id']} · {row['amount']} {row['currency']} · "
             f"{row['reason']} · charge {row['charge_id'][:10] or '—'} · "
             f"{row['created'][:16]}"
             for row in rows
         ) +
-        "\\nЗакрыть после проверки: /resolvepayment ID"
+        "\nЗакрыть после проверки: /resolvepayment ID"
     )
 
 
