@@ -13,7 +13,7 @@ bot=Bot(TOKEN); dp=Dispatcher()
 
 def conn():
     c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; return c
-def phone(s): return "+"+re.sub(r"\\D","",s or "")
+def phone(s): return "+"+re.sub(r"\D","",s or "")
 def init():
     os.makedirs(os.path.dirname(DB) or ".",exist_ok=True)
     with conn() as c:
