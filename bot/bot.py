@@ -468,8 +468,8 @@ async def stats(message: Message):
             "SELECT COUNT(*) FROM purchases WHERE status='refunded'"
         ).fetchone()[0]
     await message.answer(
-        f"Пользователей: {users}\\nЗаказов: {orders}\\n"
-        f"Возвратов: {refunded}\\nОборот (без возвратов): {volume} ⭐"
+        f"Пользователей: {users}\nЗаказов: {orders}\n"
+        f"Возвратов: {refunded}\nОборот (без возвратов): {volume} ⭐"
     )
 
 async def otp(request: web.Request):
