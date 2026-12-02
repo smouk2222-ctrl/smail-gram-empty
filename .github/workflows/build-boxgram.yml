@@ -81,6 +81,18 @@ jobs:
         run: |
           sdkmanager "ndk;27.2.12479018" "cmake;3.22.1" "build-tools;36.0.0" "platforms;android-36"
 
+      - name: Create Boxgram release signing key
+        working-directory: android
+        run: |
+          mkdir -p TMessagesProj/config
+          keytool -genkeypair -v \
+            -keystore TMessagesProj/config/release.keystore \
+            -storepass android \
+            -keypass android \
+            -alias androidkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Boxgram, OU=Android, O=Boxgram, L=Internet, ST=NA, C=US"
+
       - name: Build universal Boxgram APK
         working-directory: android
         env:
