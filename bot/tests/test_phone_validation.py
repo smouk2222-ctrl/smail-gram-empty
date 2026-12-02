@@ -100,8 +100,8 @@ class RefundTests(unittest.TestCase):
                 self.assertEqual(user["balance"], 70)
                 self.assertEqual(stock["stock"], 1)
                 self.assertEqual(purchase["status"], "refunded")
-                self.assertEqual(restored_unit["status"], "available")
-                self.assertIsNone(restored_unit["purchase_id"])
+                self.assertEqual(restored_unit["status"], "refunded")
+                self.assertEqual(restored_unit["purchase_id"], 1)
                 self.assertEqual([row["delta"] for row in ledger], [30])
             finally:
                 app.DB = original_db
