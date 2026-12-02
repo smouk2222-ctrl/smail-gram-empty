@@ -9,6 +9,7 @@ A Telegram shop/login companion built with aiogram 3.15. Owpengram remains respo
 - Transactional balance debit on purchase.
 - Append-only wallet ledger for admin credits and purchases.
 - Purchase history and basic admin statistics.
+- Idempotent admin refunds: restores the buyer's wallet and the item's stock in one SQLite write transaction.
 - Manual assignment of real, already-provisioned phone numbers.
 - OTP webhook endpoint with timestamped HMAC verification, replay window and duplicate-delivery handling.
 
@@ -19,7 +20,7 @@ A Telegram shop/login companion built with aiogram 3.15. Owpengram remains respo
 - Set a long random `TELESRV_OTP_WEBHOOK_SECRET` before enabling OTP delivery. If it is missing, the webhook fails closed with HTTP 503.
 - Do not configure Owpengram to use this webhook until its exact O10 provider payload, signature construction and retry semantics have been verified against the checked-out O10 source. The example route and header names are not proof of compatibility.
 - Only sell or assign real numbers that are legally provisioned and controlled by the operator. Do not invent random numbers or promise that they can receive Telegram SMS.
-- Telegram Stars checkout, external number-provider integration and automatic refunds for cancelled orders are not implemented yet.
+- Telegram Stars checkout, external number-provider integration and automatic provider-side cancellation/refunds are not implemented; `/refund` only reverses an internal bot purchase and does not cancel an external phone-number provider order.
 
 ## Install
 
@@ -55,6 +56,7 @@ Restrict permissions: `chmod 600 /opt/boxgram-bot/.env`.
 - `/additem category|title|price|stock|description`
 - `/credit TELEGRAM_ID AMOUNT`
 - `/assign TELEGRAM_ID REAL_PHONE`
+- `/refund ORDER_ID` — refund a paid order once; repeated requests do not credit the wallet again.
 - `/stats`
 
 ## Database
