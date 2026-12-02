@@ -1,4 +1,4 @@
-name: Build OwpenGram Android APK
+name: Build OwpenGram Android APK (fast)
 
 on:
   workflow_dispatch:
@@ -17,9 +17,9 @@ concurrency:
 
 jobs:
   build:
-    name: Build standalone universal APK
+    name: Build installable ARM64 APK
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - name: Checkout Android client
         uses: actions/checkout@v4
@@ -38,30 +38,34 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install Android toolchain
+      - name: Install required Android toolchain
         run: |
           sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
           yes | sdkmanager --licenses >/dev/null
 
-      - name: Configure Gradle memory for hosted runner
+      - name: Cache Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Limit build to this phone's ARM64 ABI
         working-directory: android-client
         run: |
+          sed -i 's/abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"/abiFilters "arm64-v8a"/' TMessagesProj_AppStandalone/build.gradle
           echo "org.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g" >> gradle.properties
           echo "org.gradle.workers.max=2" >> gradle.properties
           echo "org.gradle.parallel=false" >> gradle.properties
 
-      - name: Build universal standalone APK
+      - name: Build installable debug APK (no R8 release shrinking)
         working-directory: android-client
         env:
           JAVA_TOOL_OPTIONS: -Xmx5g
         run: |
           chmod +x ./gradlew
-          ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone --no-daemon --stacktrace
+          ./gradlew :TMessagesProj_AppStandalone:assembleAfatDebug --no-daemon --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: owpengram-android-apk
+          name: owpengram-arm64-apk
           path: android-client/TMessagesProj_AppStandalone/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 14
