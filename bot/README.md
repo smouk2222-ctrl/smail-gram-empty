@@ -7,7 +7,7 @@ A Telegram shop/login companion built with aiogram 3.15. Owpengram remains respo
 - Telegram self-contact binding (the user must share their own contact).
 - Product catalogue and stock.
 - Transactional balance debit on purchase.
-- Telegram Stars (XTR) wallet top-ups with pre-checkout validation, payment-intent matching and duplicate-charge protection. Unmatched or duplicate successful-payment events are recorded for admin reconciliation.
+- Telegram Stars (XTR) wallet top-ups with pre-checkout validation, payment-intent matching and duplicate-charge protection. Unmatched/duplicate successful payments are stored for admin reconciliation. Unmatched or duplicate successful-payment events are recorded for admin reconciliation.
 - Append-only wallet ledger for admin credits and purchases.
 - Purchase history and basic admin statistics.
 - Per-unit digital inventory with atomic reservation and automatic delivery after purchase (`/addstock`).
@@ -62,6 +62,8 @@ Restrict permissions: `chmod 600 /opt/boxgram-bot/.env`.
 - `/addstock ITEM_ID|DELIVERY_DATA` — add one unique digital item to stock; it is delivered automatically to the next buyer.
 - `/stock` — show item stock and digital-unit states (admin only).
 - `/orders` — show the latest 20 orders (admin only).
+- `/paymentissues` — list successful Stars payment events that need manual review.
+- `/resolvepayment ID` — mark a reviewed event as closed; this does not credit a wallet.
 - `/paymentissues` — list unmatched/duplicate successful Stars payments requiring manual review.
 - `/resolvepayment ID` — close a reviewed payment event; this does not credit a wallet.
 - `/refund ORDER_ID` — refund a paid order once; repeated requests do not credit the wallet again; delivered credentials are retired rather than returned to stock.
