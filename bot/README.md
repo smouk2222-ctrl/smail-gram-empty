@@ -10,7 +10,8 @@ A Telegram shop/login companion built with aiogram 3.15. Owpengram remains respo
 - Telegram Stars (XTR) wallet top-ups with pre-checkout validation, payment-intent matching and duplicate-charge protection.
 - Append-only wallet ledger for admin credits and purchases.
 - Purchase history and basic admin statistics.
-- Idempotent admin refunds: restores the buyer's wallet and the item's stock in one SQLite write transaction.
+- Per-unit digital inventory with atomic reservation and automatic delivery after purchase (`/addstock`).
+- Idempotent admin refunds: restores the buyer's wallet and the exact reserved inventory unit in one SQLite write transaction.
 - Manual assignment of real, already-provisioned phone numbers.
 - OTP webhook endpoint with timestamped HMAC verification, replay window and duplicate-delivery handling.
 
@@ -58,7 +59,8 @@ Restrict permissions: `chmod 600 /opt/boxgram-bot/.env`.
 - `/additem category|title|price|stock|description`
 - `/credit TELEGRAM_ID AMOUNT`
 - `/assign TELEGRAM_ID REAL_PHONE`
-- `/refund ORDER_ID` — refund a paid order once; repeated requests do not credit the wallet again.
+- `/addstock ITEM_ID|DELIVERY_DATA` — add one unique digital item to stock; it is delivered automatically to the next buyer.
+- `/refund ORDER_ID` — refund a paid order once; repeated requests do not credit the wallet again and the reserved unit returns to stock.
 - `/stats`
 
 ## Database
