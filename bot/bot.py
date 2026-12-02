@@ -12,13 +12,14 @@ import os
 import re
 import sqlite3
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 from aiohttp import web
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
-from aiogram.types import Message, KeyboardButton, ReplyKeyboardMarkup
+from aiogram.types import Message, KeyboardButton, ReplyKeyboardMarkup, LabeledPrice
 
 TOKEN = os.environ["BOT_TOKEN"].strip()
 if not TOKEN or ":" not in TOKEN:
@@ -85,6 +86,14 @@ def init_db():
         );
         CREATE TABLE IF NOT EXISTS deliveries(
             id TEXT PRIMARY KEY, created INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS payment_intents(
+            payload TEXT PRIMARY KEY, tg_id INTEGER NOT NULL, amount INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending', created TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS star_payments(
+            charge_id TEXT PRIMARY KEY, payload TEXT NOT NULL UNIQUE,
+            tg_id INTEGER NOT NULL, amount INTEGER NOT NULL, created TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_purchases_user ON purchases(tg_id, id DESC);
         CREATE INDEX IF NOT EXISTS idx_ledger_user ON wallet_ledger(tg_id, id DESC);
@@ -188,6 +197,64 @@ async def contact(message: Message):
         await message.answer("Контакт привязан.")
     except sqlite3.IntegrityError:
         await message.answer("Этот номер уже привязан к другому аккаунту.")
+
+
+@dp.message(Command("topup"))
+async def topup(message: Message):
+    parts = (message.text or "").split()
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Формат: /topup КОЛИЧЕСТВО_STARS (от 1 до 100000)")
+        return
+    amount = int(parts[1])
+    if not 1 <= amount <= 100000:
+        await message.answer("Можно купить от 1 до 100000 ⭐ за один платёж.")
+        return
+    with connect() as db:
+        user = db.execute("SELECT tg_id FROM users WHERE tg_id=?", (message.from_user.id,)).fetchone()
+        if not user:
+            await message.answer("Сначала нажми /start.")
+            return
+        payload = uuid.uuid4().hex
+        db.execute("INSERT INTO payment_intents(payload,tg_id,amount,status,created) VALUES(?,?,?,'pending',?)", (payload, message.from_user.id, amount, now()))
+    try:
+        await bot.send_invoice(chat_id=message.chat.id, title="Пополнение баланса Boxgram", description=f"Зачисление {amount} ⭐ на внутренний баланс Boxgram", payload=payload, provider_token="", currency="XTR", prices=[LabeledPrice(label="Stars", amount=amount)])
+    except Exception:
+        with connect() as db:
+            db.execute("DELETE FROM payment_intents WHERE payload=? AND status='pending'", (payload,))
+        raise
+
+@dp.message(F.successful_payment)
+async def successful_payment(message: Message):
+    payment = message.successful_payment
+    if not payment or payment.currency != "XTR":
+        await message.answer("Платёж отклонён: неподдерживаемая валюта.")
+        return
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        intent = db.execute("SELECT tg_id,amount,status FROM payment_intents WHERE payload=?", (payment.invoice_payload,)).fetchone()
+        if not intent or intent["tg_id"] != message.from_user.id or intent["amount"] != payment.total_amount:
+            db.rollback()
+            await message.answer("Платёж получен, но данные счёта не совпали. Обратись в поддержку.")
+            return
+        if intent["status"] == "paid":
+            db.rollback()
+            await message.answer("Этот платёж уже был зачислен.")
+            return
+        try:
+            db.execute("INSERT INTO star_payments(charge_id,payload,tg_id,amount,created) VALUES(?,?,?,?,?)", (payment.telegram_payment_charge_id, payment.invoice_payload, message.from_user.id, payment.total_amount, now()))
+        except sqlite3.IntegrityError:
+            db.rollback()
+            await message.answer("Этот платёж уже обработан.")
+            return
+        updated = db.execute("UPDATE users SET balance=balance+? WHERE tg_id=?", (payment.total_amount, message.from_user.id))
+        if updated.rowcount != 1:
+            db.rollback()
+            await message.answer("Не удалось зачислить платёж. Обратись в поддержку.")
+            return
+        db.execute("UPDATE payment_intents SET status='paid' WHERE payload=?", (payment.invoice_payload,))
+        db.execute("INSERT INTO wallet_ledger(tg_id,delta,reason,actor_id,created) VALUES(?,?,?,?,?)", (message.from_user.id, payment.total_amount, "Telegram Stars top-up", message.from_user.id, now()))
+        db.commit()
+    await message.answer(f"Зачислено {payment.total_amount} ⭐. Новый баланс обновлён.")
 
 
 @dp.message(F.text == "💰 Баланс")
