@@ -35,8 +35,14 @@ def now():
 
 
 def normalize_phone(value):
-    digits = re.sub(r"\D", "", value or "")
+    if not isinstance(value, str):
+        return ""
+    digits = re.sub(r"\D", "", value)
     return "+" + digits if digits else ""
+
+
+def valid_e164(value):
+    return bool(re.fullmatch(r"\+[1-9][0-9]{7,14}", value))
 
 
 def connect():
@@ -284,12 +290,23 @@ async def assign(message: Message):
     if not is_admin(message):
         return
     parts = (message.text or "").split(maxsplit=2)
-    if len(parts) != 3 or not parts[1].isdigit() or not normalize_phone(parts[2]):
-        await message.answer("Формат: /assign TELEGRAM_ID РЕАЛЬНЫЙ_НОМЕР")
+    number = normalize_phone(parts[2]) if len(parts) == 3 else ""
+    if len(parts) != 3 or not parts[1].isdigit() or not valid_e164(number):
+        await message.answer("Формат: /assign TELEGRAM_ID НОМЕР_E164 (например, +12025550123)")
         return
     with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        owner = db.execute(
+            "SELECT tg_id FROM users WHERE assigned_number=? AND tg_id<>?",
+            (number, int(parts[1])),
+        ).fetchone()
+        if owner:
+            db.rollback()
+            await message.answer("Этот номер уже назначен другому пользователю.")
+            return
         cur = db.execute("UPDATE users SET assigned_number=? WHERE tg_id=?",
-                         (normalize_phone(parts[2]), int(parts[1])))
+                         (number, int(parts[1])))
+        db.commit()
     await message.answer("Номер назначен." if cur.rowcount else "Пользователь не найден.")
 
 
@@ -338,19 +355,27 @@ async def otp(request: web.Request):
     recipient = normalize_phone(recipient_raw)
     if not recipient:
         raise web.HTTPBadRequest(text="Invalid recipient")
+    expiry = payload.get("expires_in", 0)
+    if isinstance(expiry, bool) or not isinstance(expiry, int) or not 0 <= expiry <= 86400:
+        raise web.HTTPBadRequest(text="Invalid expires_in")
     with connect() as db:
-        if db.execute("SELECT 1 FROM deliveries WHERE id=?", (str(delivery_id),)).fetchone():
+        # Serialize deduplication and reservation so concurrent retries cannot
+        # both pass the SELECT and race on the deliveries primary key.
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM deliveries WHERE id=?", (delivery_id,)).fetchone():
+            db.rollback()
             return web.json_response({"accepted": True, "duplicate": True})
         user = db.execute("SELECT tg_id FROM users WHERE phone=?", (recipient,)).fetchone()
         if not user:
+            db.rollback()
             return web.json_response(
                 {"accepted": False, "error_code": "RECIPIENT_NOT_LINKED", "retryable": False},
                 status=400,
             )
         db.execute("INSERT INTO deliveries(id,created) VALUES(?,?)",
-                   (str(delivery_id), int(time.time())))
+                   (delivery_id, int(time.time())))
+        db.commit()
     try:
-        expiry = int(payload.get("expires_in", 0) or 0)
         await bot.send_message(
             user["tg_id"],
             f"🔐 Код входа Boxgram: <code>{html.escape(code)}</code>\n"
