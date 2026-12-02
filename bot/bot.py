@@ -35,7 +35,13 @@ def now():
 
 
 def normalize_phone(value):
+    """Normalize a human-formatted phone number without silently eating text."""
     if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if not value or not re.fullmatch(r"\+?[0-9\s().-]+", value):
+        return ""
+    if "+" in value and not value.startswith("+"):
         return ""
     digits = re.sub(r"\D", "", value)
     return "+" + digits if digits else ""
@@ -290,8 +296,9 @@ async def assign(message: Message):
     if not is_admin(message):
         return
     parts = (message.text or "").split(maxsplit=2)
-    number = normalize_phone(parts[2]) if len(parts) == 3 else ""
-    if len(parts) != 3 or not parts[1].isdigit() or not valid_e164(number):
+    raw_number = parts[2].strip() if len(parts) == 3 else ""
+    number = normalize_phone(raw_number)
+    if len(parts) != 3 or not parts[1].isdigit() or not valid_e164(raw_number) or number != raw_number:
         await message.answer("Формат: /assign TELEGRAM_ID НОМЕР_E164 (например, +12025550123)")
         return
     with connect() as db:
