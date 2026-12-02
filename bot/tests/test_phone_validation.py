@@ -63,7 +63,7 @@ class DatabaseMigrationTests(unittest.TestCase):
 
 
 class RefundTests(unittest.TestCase):
-    def test_refund_restores_balance_and_stock_only_once(self):
+    def test_refund_restores_balance_but_retires_delivered_unit(self):
         with tempfile.TemporaryDirectory() as tmp:
             original_db = app.DB
             app.DB = os.path.join(tmp, "refund.sqlite3")
@@ -98,7 +98,7 @@ class RefundTests(unittest.TestCase):
                         "SELECT delta,reason FROM wallet_ledger WHERE tg_id=12345 ORDER BY id"
                     ).fetchall()
                 self.assertEqual(user["balance"], 70)
-                self.assertEqual(stock["stock"], 1)
+                self.assertEqual(stock["stock"], 0)
                 self.assertEqual(purchase["status"], "refunded")
                 self.assertEqual(restored_unit["status"], "refunded")
                 self.assertEqual(restored_unit["purchase_id"], 1)
