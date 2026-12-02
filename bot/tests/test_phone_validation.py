@@ -78,10 +78,14 @@ class RefundTests(unittest.TestCase):
                         "INSERT INTO items(category,title,price,stock) VALUES(?,?,?,?)",
                         ("numbers", "Test number", 30, 0),
                     )
+                    unit = db.execute(
+                        "INSERT INTO item_stock_units(item_id,secret,status,created) VALUES(?,?,?,?)",
+                        (item.lastrowid, "+12025550123", "sold", app.now()),
+                    )
                     db.execute(
-                        """INSERT INTO purchases(tg_id,item_id,title,price,status,created)
-                           VALUES(?,?,?,?,?,?)""",
-                        (12345, item.lastrowid, "Test number", 30, "paid", app.now()),
+                        """INSERT INTO purchases(tg_id,item_id,title,price,status,created,unit_id)
+                           VALUES(?,?,?,?,?,?,?)""",
+                        (12345, item.lastrowid, "Test number", 30, "paid", app.now(), unit.lastrowid),
                     )
                 self.assertEqual(app.refund_purchase(1, 999), "refunded")
                 self.assertEqual(app.refund_purchase(1, 999), "already_refunded")
@@ -89,12 +93,15 @@ class RefundTests(unittest.TestCase):
                     user = db.execute("SELECT balance FROM users WHERE tg_id=12345").fetchone()
                     stock = db.execute("SELECT stock FROM items WHERE id=?", (item.lastrowid,)).fetchone()
                     purchase = db.execute("SELECT status FROM purchases WHERE id=1").fetchone()
+                    restored_unit = db.execute("SELECT status,purchase_id FROM item_stock_units WHERE id=?", (unit.lastrowid,)).fetchone()
                     ledger = db.execute(
                         "SELECT delta,reason FROM wallet_ledger WHERE tg_id=12345 ORDER BY id"
                     ).fetchall()
                 self.assertEqual(user["balance"], 70)
                 self.assertEqual(stock["stock"], 1)
                 self.assertEqual(purchase["status"], "refunded")
+                self.assertEqual(restored_unit["status"], "available")
+                self.assertIsNone(restored_unit["purchase_id"])
                 self.assertEqual([row["delta"] for row in ledger], [30])
             finally:
                 app.DB = original_db
