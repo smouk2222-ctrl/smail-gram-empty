@@ -223,6 +223,13 @@ async def topup(message: Message):
             db.execute("DELETE FROM payment_intents WHERE payload=? AND status='pending'", (payload,))
         raise
 
+@dp.pre_checkout_query()
+async def pre_checkout(query):
+    with connect() as db:
+        intent = db.execute("SELECT tg_id,amount,status FROM payment_intents WHERE payload=?", (query.invoice_payload,)).fetchone()
+    valid = bool(intent and intent["tg_id"] == query.from_user.id and intent["amount"] == query.total_amount and query.currency == "XTR" and intent["status"] == "pending")
+    await query.answer(ok=valid, error_message=None if valid else "Счёт недействителен или уже использован.")
+
 @dp.message(F.successful_payment)
 async def successful_payment(message: Message):
     payment = message.successful_payment
