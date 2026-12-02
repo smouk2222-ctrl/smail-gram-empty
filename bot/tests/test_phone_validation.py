@@ -3,7 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 
-os.environ.setdefault("BOT_TOKEN", "123456:unit-test-token")
+os.environ.setdefault("BOT_TOKEN", "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
 os.environ.setdefault("DATABASE_PATH", "/tmp/boxgram-bot-tests.sqlite3")
 
 import bot.bot as app
