@@ -1,0 +1,20 @@
+[Unit]
+Description=Boxgram Login Bot
+After=network.target
+
+[Service]
+Type=simple
+User=boxgram-bot
+Group=boxgram-bot
+WorkingDirectory=/opt/boxgram-bot
+EnvironmentFile=/opt/boxgram-bot/.env
+ExecStart=/opt/boxgram-bot/.venv/bin/python /opt/boxgram-bot/bot.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/boxgram-bot
+
+[Install]
+WantedBy=multi-user.target
