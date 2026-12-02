@@ -417,6 +417,52 @@ async def add_stock(message: Message):
     await message.answer("Единица товара добавлена в остаток.")
 
 
+@dp.message(Command("stock"))
+async def stock(message: Message):
+    if not is_admin(message):
+        return
+    with connect() as db:
+        rows = db.execute(
+            """SELECT i.id,i.title,i.stock,
+                      SUM(CASE WHEN u.status='available' THEN 1 ELSE 0 END) AS units_available,
+                      SUM(CASE WHEN u.status='sold' THEN 1 ELSE 0 END) AS units_sold,
+                      SUM(CASE WHEN u.status='refunded' THEN 1 ELSE 0 END) AS units_refunded
+               FROM items i LEFT JOIN item_stock_units u ON u.item_id=i.id
+               GROUP BY i.id ORDER BY i.id"""
+        ).fetchall()
+    if not rows:
+        await message.answer("Товаров пока нет.")
+        return
+    lines = []
+    for row in rows:
+        available = row["units_available"] or 0
+        lines.append(
+            f"#{row['id']} {row['title']} — общий остаток: {row['stock']}; "
+            f"цифровых единиц: {available}, выдано: {row['units_sold'] or 0}, "
+            f"списано возвратами: {row['units_refunded'] or 0}"
+        )
+    await message.answer("\\n".join(lines))
+
+
+@dp.message(Command("orders"))
+async def orders(message: Message):
+    if not is_admin(message):
+        return
+    with connect() as db:
+        rows = db.execute(
+            """SELECT p.id,p.tg_id,p.title,p.price,p.status,p.created
+               FROM purchases p ORDER BY p.id DESC LIMIT 20"""
+        ).fetchall()
+    if not rows:
+        await message.answer("Заказов пока нет.")
+        return
+    await message.answer("\\n".join(
+        f"#{row['id']} · TG {row['tg_id']} · {row['title']} · "
+        f"{row['price']} ⭐ · {row['status']} · {row['created'][:16]}"
+        for row in rows
+    ))
+
+
 @dp.message(Command("credit"))
 async def credit(message: Message):
     if not is_admin(message):
