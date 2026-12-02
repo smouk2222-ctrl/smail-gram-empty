@@ -55,3 +55,9 @@ tmp/
 # Web client build embedded by internal/webclient (built by owpengram-web-client's
 # `node scripts/owpengram-web.mjs embed`). Committed so a plain `git clone` +
 # `go build` serves the web client with no Node/pnpm required at runtime.
+# Boxgram bot local runtime
+bot/.venv/
+bot/*.sqlite3
+bot/*.sqlite3-shm
+bot/*.sqlite3-wal
+bot/.env
