@@ -195,7 +195,11 @@ async def buy(message: Message):
             return
         db.execute("UPDATE users SET balance=balance-? WHERE tg_id=?",
                    (item["price"], message.from_user.id))
-        db.execute("UPDATE items SET stock=stock-1 WHERE id=? AND stock>0", (item_id,))
+        stock_update = db.execute("UPDATE items SET stock=stock-1 WHERE id=? AND stock>0", (item_id,))
+        if stock_update.rowcount != 1:
+            db.rollback()
+            await message.answer("Товар только что закончился. Обнови каталог.")
+            return
         cur = db.execute(
             "INSERT INTO purchases(tg_id,item_id,title,price,status,created) VALUES(?,?,?,?,?,?)",
             (message.from_user.id, item_id, item["title"], item["price"], "paid", now()),
@@ -317,11 +321,23 @@ async def otp(request: web.Request):
         payload = json.loads(raw)
     except (ValueError, UnicodeDecodeError):
         raise web.HTTPBadRequest()
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest(text="JSON object required")
     delivery_id = payload.get("delivery_id")
-    recipient = normalize_phone(payload.get("recipient"))
-    code = str(payload.get("code", ""))
-    if payload.get("version") != "1" or not delivery_id or not recipient or not re.fullmatch(r"[0-9A-Za-z-]{3,128}", str(delivery_id)) or not re.fullmatch(r"[0-9A-Za-z]{3,32}", code):
+    recipient_raw = payload.get("recipient")
+    code = payload.get("code")
+    if (
+        payload.get("version") != "1"
+        or not isinstance(delivery_id, str)
+        or not re.fullmatch(r"[0-9A-Za-z-]{3,128}", delivery_id)
+        or not isinstance(recipient_raw, str)
+        or not isinstance(code, str)
+        or not re.fullmatch(r"[0-9A-Za-z]{3,32}", code)
+    ):
         raise web.HTTPBadRequest(text="Invalid delivery payload")
+    recipient = normalize_phone(recipient_raw)
+    if not recipient:
+        raise web.HTTPBadRequest(text="Invalid recipient")
     with connect() as db:
         if db.execute("SELECT 1 FROM deliveries WHERE id=?", (str(delivery_id),)).fetchone():
             return web.json_response({"accepted": True, "duplicate": True})
