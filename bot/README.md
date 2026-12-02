@@ -1,23 +1,66 @@
 # Boxgram Login Bot
 
-Bot and Owpengram OTP webhook receiver. Owpengram remains responsible for generating, verifying, expiring and consuming OTP codes; this service only delivers them to the Telegram account bound to the matching phone number.
+A Telegram shop/login companion built with aiogram 3.15. Owpengram remains responsible for account creation and OTP generation, validation, expiry and consumption. This bot is only a delivery client and shop interface.
 
-## Important
-Random invented phone numbers cannot create working Owpengram accounts. Only real, provisioned numbers that you control can be assigned. The user must share their own contact with the bot and the OTP recipient must match it. This starter includes a SQLite product catalog, stock, manual balance credit, purchase history and admin commands. It does not yet integrate Telegram Stars checkout or Fragment collectible-number purchases.
+## Current features
+
+- Telegram self-contact binding (the user must share their own contact).
+- Product catalogue and stock.
+- Transactional balance debit on purchase.
+- Append-only wallet ledger for admin credits and purchases.
+- Purchase history and basic admin statistics.
+- Manual assignment of real, already-provisioned phone numbers.
+- OTP webhook endpoint with timestamped HMAC verification, replay window and duplicate-delivery handling.
+
+## Safety and deployment notes
+
+- Never commit `.env` or send the bot token in chat.
+- Set `ADMIN_IDS` to comma-separated numeric Telegram user IDs.
+- Set a long random `TELESRV_OTP_WEBHOOK_SECRET` before enabling OTP delivery. If it is missing, the webhook fails closed with HTTP 503.
+- Do not configure Owpengram to use this webhook until its exact O10 provider payload, signature construction and retry semantics have been verified against the checked-out O10 source. The example route and header names are not proof of compatibility.
+- Only sell or assign real numbers that are legally provisioned and controlled by the operator. Do not invent random numbers or promise that they can receive Telegram SMS.
+- Telegram Stars checkout, external number-provider integration and automatic refunds for cancelled orders are not implemented yet.
 
 ## Install
-Copy .env.example to /opt/boxgram-bot/.env, fill it locally, then install requirements and run bot.py. Never commit .env.
-Set ADMIN_IDS to comma-separated numeric Telegram user IDs.
 
-## Owpengram
-Set in the Owpengram .env:
-TELESRV_PHONE_CODE_DELIVERY_PROVIDER=webhook
-TELESRV_OTP_WEBHOOK_URL=http://127.0.0.1:2800/v1/otp/deliveries
-TELESRV_OTP_WEBHOOK_SECRET=the-same-long-random-secret
-TELESRV_OTP_WEBHOOK_TIMEOUT=5s
+```bash
+cd /opt/boxgram-bot
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
 
-Restart Owpengram after changing config. Both services must share the host network namespace for 127.0.0.1 to work.
+Create `/opt/boxgram-bot/.env` locally with:
 
-## Commands
-Users: /start, /shop, /buy ID, /history. Share contact with the keyboard button.
-Admins: /additem category|title|price|stock|delivery, /credit TELEGRAM_ID AMOUNT, /assign TELEGRAM_ID REAL_PHONE.
+```dotenv
+BOT_TOKEN=
+ADMIN_IDS=
+DATABASE_PATH=/opt/boxgram-bot/data.sqlite3
+TELESRV_OTP_WEBHOOK_SECRET=
+WEBHOOK_HOST=127.0.0.1
+WEBHOOK_PORT=2800
+```
+
+Restrict permissions: `chmod 600 /opt/boxgram-bot/.env`.
+
+## User commands
+
+- `/start` — register and show menu.
+- `/shop` — catalogue.
+- `/buy ID` — purchase an in-stock item.
+- `/history` — recent purchases.
+- Share own contact with the menu button to bind a phone.
+
+## Admin commands
+
+- `/additem category|title|price|stock|description`
+- `/credit TELEGRAM_ID AMOUNT`
+- `/assign TELEGRAM_ID REAL_PHONE`
+- `/stats`
+
+## Database
+
+SQLite uses WAL mode and explicit write transactions. Existing user balances are migrated into the wallet ledger on first startup. The bot is intentionally kept on SQLite for this initial deployment: 8 GB RAM does not itself justify adding Redis and PostgreSQL before the application needs them. The schema can be migrated later when there is a measured operational reason.
+
+## Owpengram OTP integration
+
+Not enabled by default. First inspect the exact O10 implementation of the phone-code delivery provider and verify its request body, headers, signature, retry behavior and response contract. Only then align this receiver and configure the Owpengram environment. Never forward OTP codes to a third party or to a phone/account that does not match the authenticated recipient.
