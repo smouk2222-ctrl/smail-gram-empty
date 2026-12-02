@@ -122,7 +122,7 @@ def refund_purchase(purchase_id, actor_id):
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         purchase = db.execute(
-            "SELECT id,tg_id,item_id,title,price,status FROM purchases WHERE id=?",
+            "SELECT id,tg_id,item_id,title,price,status,unit_id FROM purchases WHERE id=?",
             (purchase_id,),
         ).fetchone()
         if not purchase:
