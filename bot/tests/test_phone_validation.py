@@ -109,6 +109,21 @@ class RefundTests(unittest.TestCase):
             finally:
                 app.DB = original_db
 
+class PaymentSchemaTests(unittest.TestCase):
+    def test_payment_tables_are_created_and_charge_is_unique(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            original_db = app.DB
+            app.DB = os.path.join(tmp, "payments.sqlite3")
+            try:
+                app.init_db()
+                with app.connect() as db:
+                    db.execute("INSERT INTO users(tg_id,username,created) VALUES(?,?,?)", (555, "payer", app.now()))
+                    db.execute("INSERT INTO payment_intents(payload,tg_id,amount,created) VALUES(?,?,?,?)", ("intent-1", 555, 50, app.now()))
+                    db.execute("INSERT INTO star_payments(charge_id,payload,tg_id,amount,created) VALUES(?,?,?,?,?)", ("charge-1", "intent-1", 555, 50, app.now()))
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        db.execute("INSERT INTO star_payments(charge_id,payload,tg_id,amount,created) VALUES(?,?,?,?,?)", ("charge-1", "intent-2", 555, 50, app.now()))
+            finally:
+                app.DB = original_db
 
 if __name__ == "__main__":
     unittest.main()
