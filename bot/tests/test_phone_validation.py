@@ -62,5 +62,53 @@ class DatabaseMigrationTests(unittest.TestCase):
                 app.DB = original_db
 
 
+class RefundTests(unittest.TestCase):
+    def test_refund_restores_balance_and_stock_only_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            original_db = app.DB
+            app.DB = os.path.join(tmp, "refund.sqlite3")
+            try:
+                app.init_db()
+                with app.connect() as db:
+                    db.execute(
+                        "INSERT INTO users(tg_id,username,balance,created) VALUES(?,?,?,?)",
+                        (12345, "buyer", 40, app.now()),
+                    )
+                    item = db.execute(
+                        "INSERT INTO items(category,title,price,stock) VALUES(?,?,?,?)",
+                        ("numbers", "Test number", 30, 0),
+                    )
+                    db.execute(
+                        """INSERT INTO purchases(tg_id,item_id,title,price,status,created)
+                           VALUES(?,?,?,?,?,?)""",
+                        (12345, item.lastrowid, "Test number", 30, "paid", app.now()),
+                    )
+                self.assertEqual(app.refund_purchase(1, 999), "refunded")
+                self.assertEqual(app.refund_purchase(1, 999), "already_refunded")
+                with app.connect() as db:
+                    user = db.execute("SELECT balance FROM users WHERE tg_id=12345").fetchone()
+                    stock = db.execute("SELECT stock FROM items WHERE id=?", (item.lastrowid,)).fetchone()
+                    purchase = db.execute("SELECT status FROM purchases WHERE id=1").fetchone()
+                    ledger = db.execute(
+                        "SELECT delta,reason FROM wallet_ledger WHERE tg_id=12345 ORDER BY id"
+                    ).fetchall()
+                self.assertEqual(user["balance"], 70)
+                self.assertEqual(stock["stock"], 1)
+                self.assertEqual(purchase["status"], "refunded")
+                self.assertEqual([row["delta"] for row in ledger], [30])
+            finally:
+                app.DB = original_db
+
+    def test_refund_unknown_order_does_not_change_wallet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            original_db = app.DB
+            app.DB = os.path.join(tmp, "refund.sqlite3")
+            try:
+                app.init_db()
+                self.assertEqual(app.refund_purchase(404, 999), "not_found")
+            finally:
+                app.DB = original_db
+
+
 if __name__ == "__main__":
     unittest.main()
