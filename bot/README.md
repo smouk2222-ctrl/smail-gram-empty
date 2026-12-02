@@ -7,6 +7,7 @@ A Telegram shop/login companion built with aiogram 3.15. Owpengram remains respo
 - Telegram self-contact binding (the user must share their own contact).
 - Product catalogue and stock.
 - Transactional balance debit on purchase.
+- Telegram Stars (XTR) wallet top-ups with pre-checkout validation, payment-intent matching and duplicate-charge protection.
 - Append-only wallet ledger for admin credits and purchases.
 - Purchase history and basic admin statistics.
 - Idempotent admin refunds: restores the buyer's wallet and the item's stock in one SQLite write transaction.
@@ -46,6 +47,7 @@ Restrict permissions: `chmod 600 /opt/boxgram-bot/.env`.
 ## User commands
 
 - `/start` — register and show menu.
+- `/topup AMOUNT` — create a Telegram Stars invoice and credit the internal wallet after confirmed payment.
 - `/shop` — catalogue.
 - `/buy ID` — purchase an in-stock item.
 - `/history` — recent purchases.
