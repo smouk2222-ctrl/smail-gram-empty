@@ -7,7 +7,7 @@ A Telegram shop/login companion built with aiogram 3.15. Owpengram remains respo
 - Telegram self-contact binding (the user must share their own contact).
 - Product catalogue and stock.
 - Transactional balance debit on purchase.
-- Telegram Stars (XTR) wallet top-ups with pre-checkout validation, payment-intent matching and duplicate-charge protection.
+- Telegram Stars (XTR) wallet top-ups with pre-checkout validation, payment-intent matching and duplicate-charge protection. Unmatched or duplicate successful-payment events are recorded for admin reconciliation.
 - Append-only wallet ledger for admin credits and purchases.
 - Purchase history and basic admin statistics.
 - Per-unit digital inventory with atomic reservation and automatic delivery after purchase (`/addstock`).
@@ -22,7 +22,7 @@ A Telegram shop/login companion built with aiogram 3.15. Owpengram remains respo
 - Set a long random `TELESRV_OTP_WEBHOOK_SECRET` before enabling OTP delivery. If it is missing, the webhook fails closed with HTTP 503.
 - Do not configure Owpengram to use this webhook until its exact O10 provider payload, signature construction and retry semantics have been verified against the checked-out O10 source. The example route and header names are not proof of compatibility.
 - Only sell or assign real numbers that are legally provisioned and controlled by the operator. Do not invent random numbers or promise that they can receive Telegram SMS.
-- Telegram Stars checkout, external number-provider integration and automatic provider-side cancellation/refunds are not implemented; `/refund` only reverses an internal bot purchase and does not cancel an external phone-number provider order.
+- Telegram Stars wallet top-ups are implemented; they credit the internal wallet only. External number-provider integration and automatic provider-side cancellation/refunds are not implemented; `/refund` only reverses an internal bot purchase and does not cancel an external phone-number provider order.
 
 ## Install
 
@@ -62,6 +62,8 @@ Restrict permissions: `chmod 600 /opt/boxgram-bot/.env`.
 - `/addstock ITEM_ID|DELIVERY_DATA` — add one unique digital item to stock; it is delivered automatically to the next buyer.
 - `/stock` — show item stock and digital-unit states (admin only).
 - `/orders` — show the latest 20 orders (admin only).
+- `/paymentissues` — list unmatched/duplicate successful Stars payments requiring manual review.
+- `/resolvepayment ID` — close a reviewed payment event; this does not credit a wallet.
 - `/refund ORDER_ID` — refund a paid order once; repeated requests do not credit the wallet again; delivered credentials are retired rather than returned to stock.
 - `/stats`
 
