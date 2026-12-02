@@ -51,7 +51,7 @@ jobs:
               for i, line in enumerate(pem.splitlines())
           ) + ';'
           s, n = re.subn(r'static final String OWPENGRAM_RSA_KEY =.*?;',
-                         java_pem, s, count=1, flags=re.S)
+                         lambda _: java_pem, s, count=1, flags=re.S)
           if n != 1:
               raise SystemExit('Could not patch the built-in server RSA key')
           s = re.sub(r's.mainDcId\s*=\s*1;', f's.mainDcId           = {dc};', s, count=1)
