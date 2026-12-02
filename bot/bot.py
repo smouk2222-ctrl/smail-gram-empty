@@ -99,6 +99,43 @@ def init_db():
         """, (now(),))
 
 
+def refund_purchase(purchase_id, actor_id):
+    """Refund one paid order exactly once; restore stock and wallet atomically."""
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        purchase = db.execute(
+            "SELECT id,tg_id,item_id,title,price,status FROM purchases WHERE id=?",
+            (purchase_id,),
+        ).fetchone()
+        if not purchase:
+            db.rollback()
+            return "not_found"
+        if purchase["status"] == "refunded":
+            db.rollback()
+            return "already_refunded"
+        if purchase["status"] != "paid":
+            db.rollback()
+            return "not_refundable"
+        user_update = db.execute(
+            "UPDATE users SET balance=balance+? WHERE tg_id=?",
+            (purchase["price"], purchase["tg_id"]),
+        )
+        if user_update.rowcount != 1:
+            db.rollback()
+            return "user_missing"
+        db.execute("UPDATE purchases SET status='refunded' WHERE id=? AND status='paid'",
+                   (purchase_id,))
+        if purchase["item_id"] is not None:
+            db.execute("UPDATE items SET stock=stock+1 WHERE id=?", (purchase["item_id"],))
+        db.execute(
+            "INSERT INTO wallet_ledger(tg_id,delta,reason,actor_id,created) VALUES(?,?,?,?,?)",
+            (purchase["tg_id"], purchase["price"],
+             f"refund purchase #{purchase_id}: {purchase['title']}", actor_id, now()),
+        )
+        db.commit()
+        return "refunded"
+
+
 def is_admin(message):
     return bool(message.from_user and message.from_user.id in ADMINS)
 
@@ -324,6 +361,25 @@ async def assign(message: Message):
     await message.answer("Номер назначен." if cur.rowcount else "Пользователь не найден.")
 
 
+@dp.message(Command("refund"))
+async def refund(message: Message):
+    if not is_admin(message):
+        return
+    parts = (message.text or "").split()
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Формат: /refund ID_ЗАКАЗА")
+        return
+    result = refund_purchase(int(parts[1]), message.from_user.id)
+    responses = {
+        "refunded": "Заказ возвращён: баланс восстановлен, остаток товара возвращён.",
+        "already_refunded": "По этому заказу возврат уже выполнен.",
+        "not_found": "Заказ не найден.",
+        "not_refundable": "Этот заказ нельзя вернуть: неверный статус.",
+        "user_missing": "Пользователь заказа не найден; возврат отменён.",
+    }
+    await message.answer(responses[result])
+
+
 @dp.message(Command("stats"))
 async def stats(message: Message):
     if not is_admin(message):
@@ -331,9 +387,16 @@ async def stats(message: Message):
     with connect() as db:
         users = db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         orders = db.execute("SELECT COUNT(*) FROM purchases").fetchone()[0]
-        volume = db.execute("SELECT COALESCE(SUM(price),0) FROM purchases").fetchone()[0]
-    await message.answer(f"Пользователей: {users}\nЗаказов: {orders}\nОборот: {volume} ⭐")
-
+        volume = db.execute(
+            "SELECT COALESCE(SUM(price),0) FROM purchases WHERE status='paid'"
+        ).fetchone()[0]
+        refunded = db.execute(
+            "SELECT COUNT(*) FROM purchases WHERE status='refunded'"
+        ).fetchone()[0]
+    await message.answer(
+        f"Пользователей: {users}\\nЗаказов: {orders}\\n"
+        f"Возвратов: {refunded}\\nОборот (без возвратов): {volume} ⭐"
+    )
 
 async def otp(request: web.Request):
     if not OTP_SECRET:
