@@ -137,10 +137,17 @@ async def contact(message: Message):
     if not message.contact or message.contact.user_id != message.from_user.id:
         await message.answer("Отправь именно свой контакт кнопкой.")
         return
+    phone = normalize_phone(message.contact.phone_number)
+    if not valid_e164(phone):
+        await message.answer("Telegram передал номер в неподдерживаемом формате. Проверь номер в настройках аккаунта.")
+        return
     try:
         with connect() as db:
-            db.execute("UPDATE users SET phone=? WHERE tg_id=?",
-                       (normalize_phone(message.contact.phone_number), message.from_user.id))
+            cur = db.execute("UPDATE users SET phone=? WHERE tg_id=?",
+                             (phone, message.from_user.id))
+        if cur.rowcount != 1:
+            await message.answer("Сначала нажми /start.")
+            return
         await message.answer("Контакт привязан.")
     except sqlite3.IntegrityError:
         await message.answer("Этот номер уже привязан к другому аккаунту.")
@@ -360,7 +367,7 @@ async def otp(request: web.Request):
     ):
         raise web.HTTPBadRequest(text="Invalid delivery payload")
     recipient = normalize_phone(recipient_raw)
-    if not recipient:
+    if not valid_e164(recipient):
         raise web.HTTPBadRequest(text="Invalid recipient")
     expiry = payload.get("expires_in", 0)
     if isinstance(expiry, bool) or not isinstance(expiry, int) or not 0 <= expiry <= 86400:
