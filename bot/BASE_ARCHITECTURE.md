@@ -10,6 +10,8 @@ The earlier candidate [odhasu/tgbot](https://github.com/odhasu/tgbot) is useful 
 
 Do not deploy the upstream shop unchanged. It is built around PostgreSQL, Redis, SQLAdmin, and a third-party crypto provider; those are unnecessary for the current small VPS and do not implement Boxgram number provisioning.
 
+The current implementation now has transactional wallet debits, an append-only wallet ledger, basic order history and fail-closed timestamped HMAC validation for the OTP endpoint. The HTTP contract is still provisional and must not be enabled against O10 until source verification.
+
 Keep the existing Boxgram-specific behavior:
 - Telegram contact verification and phone-to-user mapping.
 - The local OTP delivery HTTP endpoint, but enable it only after the Owpengram O10 payload/signature contract is verified.
