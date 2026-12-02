@@ -441,7 +441,7 @@ async def stock(message: Message):
             f"цифровых единиц: {available}, выдано: {row['units_sold'] or 0}, "
             f"списано возвратами: {row['units_refunded'] or 0}"
         )
-    await message.answer("\\n".join(lines))
+    await message.answer("\n".join(lines))
 
 
 @dp.message(Command("orders"))
@@ -456,7 +456,7 @@ async def orders(message: Message):
     if not rows:
         await message.answer("Заказов пока нет.")
         return
-    await message.answer("\\n".join(
+    await message.answer("\n".join(
         f"#{row['id']} · TG {row['tg_id']} · {row['title']} · "
         f"{row['price']} ⭐ · {row['status']} · {row['created'][:16]}"
         for row in rows
