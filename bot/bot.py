@@ -1,120 +1,373 @@
-import asyncio, hashlib, hmac, json, os, re, sqlite3, time
+"""Boxgram bot: shop, transactional wallet and authenticated OTP delivery.
+
+The bot deliberately does not provision phone numbers. Admins can assign only
+real numbers that they control and have provisioned through a legitimate provider.
+"""
+import asyncio
+import hashlib
+import hmac
+import html
+import json
+import os
+import re
+import sqlite3
+import time
 from datetime import datetime, timezone
+from pathlib import Path
+
 from aiohttp import web
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.types import Message, KeyboardButton, ReplyKeyboardMarkup
 
-TOKEN=os.environ["BOT_TOKEN"]
-ADMINS={int(x) for x in os.getenv("ADMIN_IDS","").split(",") if x.strip().isdigit()}
-DB=os.getenv("DATABASE_PATH","/opt/boxgram-bot/data.sqlite3")
-SECRET=os.getenv("TELESRV_OTP_WEBHOOK_SECRET","")
-bot=Bot(TOKEN); dp=Dispatcher()
+TOKEN = os.environ["BOT_TOKEN"].strip()
+if not TOKEN or ":" not in TOKEN:
+    raise RuntimeError("BOT_TOKEN is missing or malformed")
+ADMINS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
+DB = os.getenv("DATABASE_PATH", "/opt/boxgram-bot/data.sqlite3")
+OTP_SECRET = os.getenv("TELESRV_OTP_WEBHOOK_SECRET", "").strip()
+bot = Bot(TOKEN)
+dp = Dispatcher()
 
-def conn():
-    c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; return c
-def phone(s): return "+"+re.sub(r"\D","",s or "")
-def init():
-    os.makedirs(os.path.dirname(DB) or ".",exist_ok=True)
-    with conn() as c:
-        c.executescript("""CREATE TABLE IF NOT EXISTS users(tg_id INTEGER PRIMARY KEY,username TEXT,phone TEXT UNIQUE,assigned_number TEXT,balance INTEGER DEFAULT 0,created TEXT);
-        CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY,category TEXT,title TEXT,price INTEGER,stock INTEGER,delivery TEXT);
-        CREATE TABLE IF NOT EXISTS purchases(id INTEGER PRIMARY KEY,tg_id INTEGER,title TEXT,price INTEGER,delivery TEXT,created TEXT);
-        CREATE TABLE IF NOT EXISTS deliveries(id TEXT PRIMARY KEY,created INTEGER);""")
-def admin(m): return m.from_user and m.from_user.id in ADMINS
-def register(m):
-    with conn() as c:
-        c.execute("INSERT INTO users(tg_id,username,created) VALUES(?,?,?) ON CONFLICT(tg_id) DO UPDATE SET username=excluded.username",(m.from_user.id,m.from_user.username or "",datetime.now(timezone.utc).isoformat()))
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def normalize_phone(value):
+    digits = re.sub(r"\D", "", value or "")
+    return "+" + digits if digits else ""
+
+
+def connect():
+    db = sqlite3.connect(DB, timeout=20)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
+    db.execute("PRAGMA busy_timeout=20000")
+    return db
+
+
+def init_db():
+    Path(DB).parent.mkdir(parents=True, exist_ok=True)
+    with connect() as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.executescript("""
+        CREATE TABLE IF NOT EXISTS users(
+            tg_id INTEGER PRIMARY KEY, username TEXT, phone TEXT UNIQUE,
+            assigned_number TEXT, balance INTEGER NOT NULL DEFAULT 0,
+            created TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS items(
+            id INTEGER PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL,
+            price INTEGER NOT NULL CHECK(price >= 0), stock INTEGER NOT NULL CHECK(stock >= 0),
+            delivery TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE IF NOT EXISTS purchases(
+            id INTEGER PRIMARY KEY, tg_id INTEGER NOT NULL, item_id INTEGER,
+            title TEXT NOT NULL, price INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'paid',
+            created TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS wallet_ledger(
+            id INTEGER PRIMARY KEY, tg_id INTEGER NOT NULL, delta INTEGER NOT NULL,
+            reason TEXT NOT NULL, actor_id INTEGER, created TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS deliveries(
+            id TEXT PRIMARY KEY, created INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_purchases_user ON purchases(tg_id, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_ledger_user ON wallet_ledger(tg_id, id DESC);
+        """)
+        # Backfill ledger once for databases created by the previous bot version.
+        db.execute("""
+            INSERT INTO wallet_ledger(tg_id,delta,reason,actor_id,created)
+            SELECT u.tg_id,u.balance,'legacy balance migration',NULL,?
+            FROM users u
+            WHERE u.balance != 0
+              AND NOT EXISTS (SELECT 1 FROM wallet_ledger l WHERE l.tg_id=u.tg_id)
+        """, (now(),))
+
+
+def is_admin(message):
+    return bool(message.from_user and message.from_user.id in ADMINS)
+
+
+def register(message):
+    with connect() as db:
+        db.execute(
+            """INSERT INTO users(tg_id,username,created) VALUES(?,?,?)
+               ON CONFLICT(tg_id) DO UPDATE SET username=excluded.username""",
+            (message.from_user.id, message.from_user.username or "", now()),
+        )
+
+
 def keyboard():
-    return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="📱 Привязать номер",request_contact=True)],[KeyboardButton(text="🛍 Магазин"),KeyboardButton(text="💰 Баланс")],[KeyboardButton(text="☎️ Мой номер"),KeyboardButton(text="🧾 Покупки")]],resize_keyboard=True)
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="📱 Привязать номер", request_contact=True)],
+            [KeyboardButton(text="🛍 Магазин"), KeyboardButton(text="💰 Баланс")],
+            [KeyboardButton(text="☎️ Мой номер"), KeyboardButton(text="🧾 Покупки")],
+        ],
+        resize_keyboard=True,
+    )
+
 
 @dp.message(Command("start"))
-async def start(m):
-    register(m); await m.answer("Boxgram Login Bot. Привяжи свой номер кнопкой ниже. Коды входа будут пересылаться сюда только при совпадении номера с получателем OTP от Owpengram.",reply_markup=keyboard())
-@dp.message(F.contact)
-async def contact(m):
-    if not m.contact or m.contact.user_id!=m.from_user.id:
-        await m.answer("Отправь именно свой контакт кнопкой."); return
-    try:
-        with conn() as c: c.execute("UPDATE users SET phone=? WHERE tg_id=?",(phone(m.contact.phone_number),m.from_user.id))
-        await m.answer("Номер привязан.")
-    except sqlite3.IntegrityError: await m.answer("Этот номер уже привязан к другому Telegram-аккаунту.")
-@dp.message(F.text=="💰 Баланс")
-async def balance(m):
-    with conn() as c: u=c.execute("SELECT balance FROM users WHERE tg_id=?",(m.from_user.id,)).fetchone()
-    await m.answer(f"Баланс: {u['balance'] if u else 0} ⭐")
-@dp.message(F.text=="☎️ Мой номер")
-async def number(m):
-    with conn() as c: u=c.execute("SELECT phone,assigned_number FROM users WHERE tg_id=?",(m.from_user.id,)).fetchone()
-    await m.answer("Контакт: "+(u["phone"] or "не привязан")+"\nНомер Boxgram: "+(u["assigned_number"] or "не назначен") if u else "Нажми /start.")
-@dp.message(F.text=="🛍 Магазин")
-@dp.message(Command("shop"))
-async def shop(m):
-    with conn() as c: rows=c.execute("SELECT id,category,title,price,stock FROM items ORDER BY id").fetchall()
-    await m.answer("\n".join([f"#{x['id']} [{x['category']}] {x['title']} — {x['price']} ⭐ (остаток {x['stock']})" for x in rows])+"\nПокупка: /buy ID" if rows else "Каталог пока пуст.")
-@dp.message(Command("buy"))
-async def buy(m):
-    p=(m.text or "").split()
-    if len(p)!=2 or not p[1].isdigit(): await m.answer("Формат: /buy ID"); return
-    with conn() as c:
-        c.execute("BEGIN IMMEDIATE"); u=c.execute("SELECT balance FROM users WHERE tg_id=?",(m.from_user.id,)).fetchone(); x=c.execute("SELECT * FROM items WHERE id=?",(int(p[1]),)).fetchone()
-        if not x or x["stock"]<1: c.rollback(); await m.answer("Нет в наличии."); return
-        if not u or u["balance"]<x["price"]: c.rollback(); await m.answer("Недостаточно средств."); return
-        c.execute("UPDATE users SET balance=balance-? WHERE tg_id=?",(x["price"],m.from_user.id)); c.execute("UPDATE items SET stock=stock-1 WHERE id=?",(x["id"],))
-        c.execute("INSERT INTO purchases(tg_id,title,price,delivery,created) VALUES(?,?,?,?,?)",(m.from_user.id,x["title"],x["price"],x["delivery"],datetime.now(timezone.utc).isoformat())); c.commit()
-    await m.answer("Покупка оформлена.\n"+(x["delivery"] or "Ожидай выдачи администратором."))
-@dp.message(F.text=="🧾 Покупки")
-@dp.message(Command("history"))
-async def history(m):
-    with conn() as c: rows=c.execute("SELECT title,price,created FROM purchases WHERE tg_id=? ORDER BY id DESC LIMIT 20",(m.from_user.id,)).fetchall()
-    await m.answer("\n".join(f"{x['title']} — {x['price']} ⭐ ({x['created'][:10]})" for x in rows) or "Покупок нет.")
-@dp.message(Command("additem"))
-async def additem(m):
-    if not admin(m): return
-    p=(m.text or "").partition(" ")[2].split("|",4)
-    if len(p)<4: await m.answer("Формат: /additem категория|название|цена|остаток|текст_выдачи"); return
-    try: category,title,price,stock=p[0].strip(),p[1].strip(),int(p[2]),int(p[3])
-    except ValueError: await m.answer("Цена и остаток должны быть числами."); return
-    with conn() as c: cur=c.execute("INSERT INTO items(category,title,price,stock,delivery) VALUES(?,?,?,?,?)",(category,title,price,stock,p[4] if len(p)>4 else ""))
-    await m.answer(f"Товар #{cur.lastrowid} добавлен.")
-@dp.message(Command("credit"))
-async def credit(m):
-    if not admin(m): return
-    p=(m.text or "").split()
-    if len(p)!=3 or not p[1].isdigit() or not p[2].isdigit(): await m.answer("Формат: /credit TELEGRAM_ID СУММА"); return
-    with conn() as c: cur=c.execute("UPDATE users SET balance=balance+? WHERE tg_id=?",(int(p[2]),int(p[1])))
-    await m.answer("Баланс пополнен." if cur.rowcount else "Пользователь не найден.")
-@dp.message(Command("assign"))
-async def assign(m):
-    if not admin(m): return
-    p=(m.text or "").split(maxsplit=2)
-    if len(p)!=3 or not p[1].isdigit(): await m.answer("Формат: /assign TELEGRAM_ID РЕАЛЬНЫЙ_НОМЕР"); return
-    with conn() as c: cur=c.execute("UPDATE users SET assigned_number=? WHERE tg_id=?",(phone(p[2]),int(p[1])))
-    await m.answer("Назначено." if cur.rowcount else "Пользователь не найден.")
+async def start(message: Message):
+    register(message)
+    await message.answer(
+        "Boxgram. Привяжи свой Telegram-контакт. Покупки и баланс доступны в меню.",
+        reply_markup=keyboard(),
+    )
 
-async def otp(req):
-    raw=await req.read()
-    if SECRET:
-        ts=req.headers.get("X-Telesrv-Timestamp",""); sig=req.headers.get("X-Telesrv-Signature","")
-        if not ts.isdigit() or abs(int(time.time())-int(ts))>300: raise web.HTTPUnauthorized()
-        digest=hmac.new(SECRET.encode(),ts.encode()+b"."+raw,hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(sig,"sha256="+digest): raise web.HTTPUnauthorized()
-    try: d=json.loads(raw)
-    except Exception: raise web.HTTPBadRequest()
-    if d.get("version")!="1" or not d.get("delivery_id") or not d.get("code"): raise web.HTTPBadRequest()
-    with conn() as c:
-        if c.execute("SELECT 1 FROM deliveries WHERE id=?",(d["delivery_id"],)).fetchone(): return web.json_response({"accepted":True,"message_id":"duplicate"})
-        u=c.execute("SELECT tg_id FROM users WHERE phone=?",(phone(d.get("recipient","")),)).fetchone()
-        if not u: return web.json_response({"accepted":False,"error_code":"RECIPIENT_NOT_LINKED","retryable":False},status=400)
-        c.execute("INSERT INTO deliveries VALUES(?,?)",(d["delivery_id"],int(time.time())))
-    try: await bot.send_message(u["tg_id"],f"🔐 Код входа Boxgram: <code>{d['code']}</code>\nСрок действия: {int(d.get('expires_in',0))//60} мин.",parse_mode="HTML")
+
+@dp.message(F.contact)
+async def contact(message: Message):
+    if not message.contact or message.contact.user_id != message.from_user.id:
+        await message.answer("Отправь именно свой контакт кнопкой.")
+        return
+    try:
+        with connect() as db:
+            db.execute("UPDATE users SET phone=? WHERE tg_id=?",
+                       (normalize_phone(message.contact.phone_number), message.from_user.id))
+        await message.answer("Контакт привязан.")
+    except sqlite3.IntegrityError:
+        await message.answer("Этот номер уже привязан к другому аккаунту.")
+
+
+@dp.message(F.text == "💰 Баланс")
+async def balance(message: Message):
+    with connect() as db:
+        user = db.execute("SELECT balance FROM users WHERE tg_id=?",
+                           (message.from_user.id,)).fetchone()
+    await message.answer(f"Баланс: {user['balance'] if user else 0} ⭐")
+
+
+@dp.message(F.text == "☎️ Мой номер")
+async def my_number(message: Message):
+    with connect() as db:
+        user = db.execute("SELECT phone,assigned_number FROM users WHERE tg_id=?",
+                          (message.from_user.id,)).fetchone()
+    if not user:
+        await message.answer("Нажми /start.")
+        return
+    await message.answer(
+        f"Контакт: {user['phone'] or 'не привязан'}\n"
+        f"Номер Boxgram: {user['assigned_number'] or 'не назначен'}"
+    )
+
+
+@dp.message(F.text == "🛍 Магазин")
+@dp.message(Command("shop"))
+async def shop(message: Message):
+    with connect() as db:
+        items = db.execute(
+            "SELECT id,category,title,price,stock FROM items WHERE active=1 ORDER BY id"
+        ).fetchall()
+    if not items:
+        await message.answer("Каталог пока пуст.")
+        return
+    await message.answer("\n".join(
+        f"#{x['id']} · {x['category']} · {x['title']} — {x['price']} ⭐ (остаток {x['stock']})"
+        for x in items
+    ) + "\nПокупка: /buy ID")
+
+
+@dp.message(Command("buy"))
+async def buy(message: Message):
+    args = (message.text or "").split()
+    if len(args) != 2 or not args[1].isdigit():
+        await message.answer("Формат: /buy ID")
+        return
+    item_id = int(args[1])
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        user = db.execute("SELECT balance FROM users WHERE tg_id=?",
+                          (message.from_user.id,)).fetchone()
+        item = db.execute("SELECT * FROM items WHERE id=? AND active=1",
+                          (item_id,)).fetchone()
+        if not item or item["stock"] < 1:
+            db.rollback()
+            await message.answer("Товар недоступен.")
+            return
+        if not user or user["balance"] < item["price"]:
+            db.rollback()
+            await message.answer("Недостаточно средств.")
+            return
+        db.execute("UPDATE users SET balance=balance-? WHERE tg_id=?",
+                   (item["price"], message.from_user.id))
+        db.execute("UPDATE items SET stock=stock-1 WHERE id=? AND stock>0", (item_id,))
+        cur = db.execute(
+            "INSERT INTO purchases(tg_id,item_id,title,price,status,created) VALUES(?,?,?,?,?,?)",
+            (message.from_user.id, item_id, item["title"], item["price"], "paid", now()),
+        )
+        db.execute(
+            "INSERT INTO wallet_ledger(tg_id,delta,reason,actor_id,created) VALUES(?,?,?,?,?)",
+            (message.from_user.id, -item["price"], f"purchase #{cur.lastrowid}: {item['title']}",
+             message.from_user.id, now()),
+        )
+        db.commit()
+    await message.answer(
+        f"Заказ #{cur.lastrowid} оформлен.\n" +
+        (item["delivery"] or "Ожидай выдачи администратором.")
+    )
+
+
+@dp.message(F.text == "🧾 Покупки")
+@dp.message(Command("history"))
+async def history(message: Message):
+    with connect() as db:
+        rows = db.execute(
+            "SELECT id,title,price,status,created FROM purchases WHERE tg_id=? ORDER BY id DESC LIMIT 20",
+            (message.from_user.id,),
+        ).fetchall()
+    await message.answer("\n".join(
+        f"#{x['id']} {x['title']} — {x['price']} ⭐ · {x['status']} · {x['created'][:10]}"
+        for x in rows
+    ) or "Покупок нет.")
+
+
+@dp.message(Command("additem"))
+async def add_item(message: Message):
+    if not is_admin(message):
+        return
+    parts = (message.text or "").partition(" ")[2].split("|", 4)
+    if len(parts) < 4:
+        await message.answer("Формат: /additem категория|название|цена|остаток|описание")
+        return
+    try:
+        category, title = parts[0].strip(), parts[1].strip()
+        price, stock = int(parts[2]), int(parts[3])
+        if not category or not title or price < 0 or stock < 0:
+            raise ValueError
+    except ValueError:
+        await message.answer("Проверь категорию, название, цену и остаток.")
+        return
+    with connect() as db:
+        cur = db.execute(
+            "INSERT INTO items(category,title,price,stock,delivery) VALUES(?,?,?,?,?)",
+            (category, title, price, stock, parts[4] if len(parts) > 4 else ""),
+        )
+    await message.answer(f"Товар #{cur.lastrowid} добавлен.")
+
+
+@dp.message(Command("credit"))
+async def credit(message: Message):
+    if not is_admin(message):
+        return
+    parts = (message.text or "").split()
+    if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
+        await message.answer("Формат: /credit TELEGRAM_ID СУММА")
+        return
+    user_id, amount = int(parts[1]), int(parts[2])
+    if amount < 1:
+        await message.answer("Сумма должна быть положительной.")
+        return
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        cur = db.execute("UPDATE users SET balance=balance+? WHERE tg_id=?",
+                         (amount, user_id))
+        if cur.rowcount:
+            db.execute(
+                "INSERT INTO wallet_ledger(tg_id,delta,reason,actor_id,created) VALUES(?,?,?,?,?)",
+                (user_id, amount, "admin credit", message.from_user.id, now()),
+            )
+        db.commit()
+    await message.answer("Баланс пополнен." if cur.rowcount else "Пользователь не найден.")
+
+
+@dp.message(Command("assign"))
+async def assign(message: Message):
+    if not is_admin(message):
+        return
+    parts = (message.text or "").split(maxsplit=2)
+    if len(parts) != 3 or not parts[1].isdigit() or not normalize_phone(parts[2]):
+        await message.answer("Формат: /assign TELEGRAM_ID РЕАЛЬНЫЙ_НОМЕР")
+        return
+    with connect() as db:
+        cur = db.execute("UPDATE users SET assigned_number=? WHERE tg_id=?",
+                         (normalize_phone(parts[2]), int(parts[1])))
+    await message.answer("Номер назначен." if cur.rowcount else "Пользователь не найден.")
+
+
+@dp.message(Command("stats"))
+async def stats(message: Message):
+    if not is_admin(message):
+        return
+    with connect() as db:
+        users = db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        orders = db.execute("SELECT COUNT(*) FROM purchases").fetchone()[0]
+        volume = db.execute("SELECT COALESCE(SUM(price),0) FROM purchases").fetchone()[0]
+    await message.answer(f"Пользователей: {users}\nЗаказов: {orders}\nОборот: {volume} ⭐")
+
+
+async def otp(request: web.Request):
+    if not OTP_SECRET:
+        raise web.HTTPServiceUnavailable(text="OTP webhook secret is not configured")
+    raw = await request.read()
+    timestamp = request.headers.get("X-Telesrv-Timestamp", "")
+    signature = request.headers.get("X-Telesrv-Signature", "")
+    if not timestamp.isdigit() or abs(int(time.time()) - int(timestamp)) > 300:
+        raise web.HTTPUnauthorized()
+    expected = "sha256=" + hmac.new(
+        OTP_SECRET.encode(), timestamp.encode() + b"." + raw, hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        raise web.HTTPUnauthorized()
+    try:
+        payload = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        raise web.HTTPBadRequest()
+    delivery_id = payload.get("delivery_id")
+    recipient = normalize_phone(payload.get("recipient"))
+    code = str(payload.get("code", ""))
+    if payload.get("version") != "1" or not delivery_id or not recipient or not re.fullmatch(r"[0-9A-Za-z-]{3,128}", str(delivery_id)) or not re.fullmatch(r"[0-9A-Za-z]{3,32}", code):
+        raise web.HTTPBadRequest(text="Invalid delivery payload")
+    with connect() as db:
+        if db.execute("SELECT 1 FROM deliveries WHERE id=?", (str(delivery_id),)).fetchone():
+            return web.json_response({"accepted": True, "duplicate": True})
+        user = db.execute("SELECT tg_id FROM users WHERE phone=?", (recipient,)).fetchone()
+        if not user:
+            return web.json_response(
+                {"accepted": False, "error_code": "RECIPIENT_NOT_LINKED", "retryable": False},
+                status=400,
+            )
+        db.execute("INSERT INTO deliveries(id,created) VALUES(?,?)",
+                   (str(delivery_id), int(time.time())))
+    try:
+        expiry = int(payload.get("expires_in", 0) or 0)
+        await bot.send_message(
+            user["tg_id"],
+            f"🔐 Код входа Boxgram: <code>{html.escape(code)}</code>\n"
+            f"Срок действия: {max(0, expiry)//60} мин.",
+            parse_mode="HTML",
+        )
     except Exception:
-        with conn() as c: c.execute("DELETE FROM deliveries WHERE id=?",(d["delivery_id"],))
+        with connect() as db:
+            db.execute("DELETE FROM deliveries WHERE id=?", (str(delivery_id),))
         raise web.HTTPServiceUnavailable()
-    return web.json_response({"accepted":True,"message_id":str(d["delivery_id"])})
-async def health(_): return web.json_response({"ok":True})
+    return web.json_response({"accepted": True, "message_id": str(delivery_id)})
+
+
+async def health(_request):
+    return web.json_response({"ok": True, "service": "boxgram-bot"})
+
+
 async def main():
-    init(); app=web.Application(client_max_size=65536); app.router.add_post("/v1/otp/deliveries",otp); app.router.add_get("/health",health)
-    runner=web.AppRunner(app); await runner.setup(); await web.TCPSite(runner,os.getenv("WEBHOOK_HOST","127.0.0.1"),int(os.getenv("WEBHOOK_PORT","2800"))).start()
-    await dp.start_polling(bot)
-if __name__=="__main__": asyncio.run(main())
+    init_db()
+    app = web.Application(client_max_size=65536)
+    app.router.add_post("/v1/otp/deliveries", otp)
+    app.router.add_get("/health", health)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, os.getenv("WEBHOOK_HOST", "127.0.0.1"),
+                       int(os.getenv("WEBHOOK_PORT", "2800")))
+    await site.start()
+    try:
+        await dp.start_polling(bot)
+    finally:
+        await runner.cleanup()
+        await bot.session.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
