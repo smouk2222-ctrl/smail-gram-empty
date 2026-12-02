@@ -145,6 +145,11 @@ def refund_purchase(purchase_id, actor_id):
                    (purchase_id,))
         if purchase["item_id"] is not None:
             db.execute("UPDATE items SET stock=stock+1 WHERE id=?", (purchase["item_id"],))
+            if purchase["unit_id"] is not None:
+                db.execute(
+                    "UPDATE item_stock_units SET status='available',purchase_id=NULL WHERE id=? AND purchase_id=?",
+                    (purchase["unit_id"], purchase_id),
+                )
         db.execute(
             "INSERT INTO wallet_ledger(tg_id,delta,reason,actor_id,created) VALUES(?,?,?,?,?)",
             (purchase["tg_id"], purchase["price"],
@@ -384,6 +389,30 @@ async def add_item(message: Message):
             (category, title, price, stock, parts[4] if len(parts) > 4 else ""),
         )
     await message.answer(f"Товар #{cur.lastrowid} добавлен.")
+
+
+@dp.message(Command("addstock"))
+async def add_stock(message: Message):
+    if not is_admin(message):
+        return
+    raw = (message.text or "").partition(" ")[2]
+    item_part, sep, secret = raw.partition("|")
+    if not sep or not item_part.strip().isdigit() or not secret.strip():
+        await message.answer("Формат: /addstock ID_ТОВАРА|данные для выдачи")
+        return
+    item_id = int(item_part.strip())
+    secret = secret.strip()
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        item = db.execute("SELECT id FROM items WHERE id=? AND active=1", (item_id,)).fetchone()
+        if not item:
+            db.rollback()
+            await message.answer("Активный товар не найден.")
+            return
+        db.execute("INSERT INTO item_stock_units(item_id,secret,status,created) VALUES(?,?,'available',?)", (item_id, secret, now()))
+        db.execute("UPDATE items SET stock=stock+1 WHERE id=?", (item_id,))
+        db.commit()
+    await message.answer("Единица товара добавлена в остаток.")
 
 
 @dp.message(Command("credit"))
