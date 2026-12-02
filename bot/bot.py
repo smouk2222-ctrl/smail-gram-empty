@@ -95,6 +95,14 @@ def init_db():
             charge_id TEXT PRIMARY KEY, payload TEXT NOT NULL UNIQUE,
             tg_id INTEGER NOT NULL, amount INTEGER NOT NULL, created TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS payment_exceptions(
+            id INTEGER PRIMARY KEY, event_key TEXT NOT NULL UNIQUE,
+            charge_id TEXT, payload TEXT NOT NULL, tg_id INTEGER NOT NULL,
+            amount INTEGER NOT NULL, currency TEXT NOT NULL, reason TEXT NOT NULL,
+            created TEXT NOT NULL, resolved_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_payment_exceptions_open
+            ON payment_exceptions(resolved_at,id DESC);
         CREATE TABLE IF NOT EXISTS item_stock_units(
             id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL, secret TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'available', purchase_id INTEGER UNIQUE,
@@ -159,6 +167,23 @@ def refund_purchase(purchase_id, actor_id):
         )
         db.commit()
         return "refunded"
+
+
+def record_payment_exception(payment, tg_id, reason):
+    """Persist an unmatched/duplicate successful payment for manual reconciliation."""
+    charge_id = str(payment.telegram_payment_charge_id or "")
+    payload = str(payment.invoice_payload or "")
+    event_key = hashlib.sha256(
+        f"{charge_id}|{payload}|{tg_id}|{payment.total_amount}|{reason}".encode()
+    ).hexdigest()
+    with connect() as db:
+        db.execute(
+            """INSERT OR IGNORE INTO payment_exceptions
+               (event_key,charge_id,payload,tg_id,amount,currency,reason,created)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            (event_key, charge_id, payload, tg_id, int(payment.total_amount),
+             str(payment.currency), reason, now()),
+        )
 
 
 def is_admin(message):
@@ -257,17 +282,20 @@ async def successful_payment(message: Message):
         intent = db.execute("SELECT tg_id,amount,status FROM payment_intents WHERE payload=?", (payment.invoice_payload,)).fetchone()
         if not intent or intent["tg_id"] != message.from_user.id or intent["amount"] != payment.total_amount:
             db.rollback()
-            await message.answer("Платёж получен, но данные счёта не совпали. Обратись в поддержку.")
+            record_payment_exception(payment, message.from_user.id, "invoice_mismatch")
+            await message.answer("Платёж получен, но данные счёта не совпали. Событие сохранено для проверки администратором.")
             return
         if intent["status"] == "paid":
             db.rollback()
-            await message.answer("Этот платёж уже был зачислен.")
+            record_payment_exception(payment, message.from_user.id, "intent_already_paid")
+            await message.answer("Этот счёт уже отмечен как оплаченный. Событие сохранено для проверки.")
             return
         try:
             db.execute("INSERT INTO star_payments(charge_id,payload,tg_id,amount,created) VALUES(?,?,?,?,?)", (payment.telegram_payment_charge_id, payment.invoice_payload, message.from_user.id, payment.total_amount, now()))
         except sqlite3.IntegrityError:
             db.rollback()
-            await message.answer("Этот платёж уже обработан.")
+            record_payment_exception(payment, message.from_user.id, "duplicate_charge_or_payload")
+            await message.answer("Этот платёж уже зарегистрирован. Повторное зачисление заблокировано; событие сохранено для проверки.")
             return
         updated = db.execute("UPDATE users SET balance=balance+? WHERE tg_id=?", (payment.total_amount, message.from_user.id))
         if updated.rowcount != 1:
@@ -442,6 +470,47 @@ async def stock(message: Message):
             f"списано возвратами: {row['units_refunded'] or 0}"
         )
     await message.answer("\n".join(lines))
+
+
+@dp.message(Command("paymentissues"))
+async def payment_issues(message: Message):
+    if not is_admin(message):
+        return
+    with connect() as db:
+        rows = db.execute(
+            """SELECT id,tg_id,amount,currency,reason,charge_id,created
+               FROM payment_exceptions WHERE resolved_at IS NULL
+               ORDER BY id DESC LIMIT 20"""
+        ).fetchall()
+    if not rows:
+        await message.answer("Неразобранных платёжных событий нет.")
+        return
+    await message.answer(
+        "Платёжные события для ручной проверки:\\n" +
+        "\\n".join(
+            f"#{row['id']} · TG {row['tg_id']} · {row['amount']} {row['currency']} · "
+            f"{row['reason']} · charge {row['charge_id'][:10] or '—'} · "
+            f"{row['created'][:16]}"
+            for row in rows
+        ) +
+        "\\nЗакрыть после проверки: /resolvepayment ID"
+    )
+
+
+@dp.message(Command("resolvepayment"))
+async def resolve_payment_issue(message: Message):
+    if not is_admin(message):
+        return
+    parts = (message.text or "").split()
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Формат: /resolvepayment ID_СОБЫТИЯ")
+        return
+    with connect() as db:
+        cur = db.execute(
+            "UPDATE payment_exceptions SET resolved_at=? WHERE id=? AND resolved_at IS NULL",
+            (now(), int(parts[1])),
+        )
+    await message.answer("Событие закрыто. Перед закрытием сверь платёж в Telegram Payments." if cur.rowcount else "Открытое событие не найдено.")
 
 
 @dp.message(Command("orders"))
