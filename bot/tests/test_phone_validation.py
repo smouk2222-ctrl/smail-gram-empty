@@ -117,6 +117,30 @@ class RefundTests(unittest.TestCase):
                 app.DB = original_db
 
 class PaymentSchemaTests(unittest.TestCase):
+    def test_unmatched_payment_is_recorded_once_for_manual_review(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            original_db = app.DB
+            app.DB = os.path.join(tmp, "payment-issues.sqlite3")
+            try:
+                app.init_db()
+                payment = SimpleNamespace(
+                    telegram_payment_charge_id="charge-orphan-1",
+                    invoice_payload="unknown-payload",
+                    total_amount=75,
+                    currency="XTR",
+                )
+                app.record_payment_exception(payment, 777, "invoice_mismatch")
+                app.record_payment_exception(payment, 777, "invoice_mismatch")
+                with app.connect() as db:
+                    rows = db.execute(
+                        "SELECT tg_id,amount,currency,reason,resolved_at FROM payment_exceptions"
+                    ).fetchall()
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(tuple(rows[0]), (777, 75, "XTR", "invoice_mismatch", None))
+            finally:
+                app.DB = original_db
+
     def test_payment_tables_are_created_and_charge_is_unique(self):
         with tempfile.TemporaryDirectory() as tmp:
             original_db = app.DB
