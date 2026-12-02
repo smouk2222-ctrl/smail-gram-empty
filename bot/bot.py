@@ -144,12 +144,14 @@ def refund_purchase(purchase_id, actor_id):
         db.execute("UPDATE purchases SET status='refunded' WHERE id=? AND status='paid'",
                    (purchase_id,))
         if purchase["item_id"] is not None:
-            db.execute("UPDATE items SET stock=stock+1 WHERE id=?", (purchase["item_id"],))
             if purchase["unit_id"] is not None:
+                # A delivered secret may already be visible to the buyer; never resell it.
                 db.execute(
-                    "UPDATE item_stock_units SET status='available',purchase_id=NULL WHERE id=? AND purchase_id=?",
+                    "UPDATE item_stock_units SET status='refunded' WHERE id=? AND purchase_id=?",
                     (purchase["unit_id"], purchase_id),
                 )
+            else:
+                db.execute("UPDATE items SET stock=stock+1 WHERE id=?", (purchase["item_id"],))
         db.execute(
             "INSERT INTO wallet_ledger(tg_id,delta,reason,actor_id,created) VALUES(?,?,?,?,?)",
             (purchase["tg_id"], purchase["price"],
