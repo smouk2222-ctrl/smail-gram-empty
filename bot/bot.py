@@ -320,10 +320,8 @@ async def buy(message: Message):
     item_id = int(args[1])
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        user = db.execute("SELECT balance FROM users WHERE tg_id=?",
-                          (message.from_user.id,)).fetchone()
-        item = db.execute("SELECT * FROM items WHERE id=? AND active=1",
-                          (item_id,)).fetchone()
+        user = db.execute("SELECT balance FROM users WHERE tg_id=?", (message.from_user.id,)).fetchone()
+        item = db.execute("SELECT * FROM items WHERE id=? AND active=1", (item_id,)).fetchone()
         if not item or item["stock"] < 1:
             db.rollback()
             await message.answer("Товар недоступен.")
@@ -332,27 +330,22 @@ async def buy(message: Message):
             db.rollback()
             await message.answer("Недостаточно средств.")
             return
-        db.execute("UPDATE users SET balance=balance-? WHERE tg_id=?",
-                   (item["price"], message.from_user.id))
+        unit = db.execute("SELECT id,secret FROM item_stock_units WHERE item_id=? AND status='available' ORDER BY id LIMIT 1", (item_id,)).fetchone()
+        db.execute("UPDATE users SET balance=balance-? WHERE tg_id=?", (item["price"], message.from_user.id))
         stock_update = db.execute("UPDATE items SET stock=stock-1 WHERE id=? AND stock>0", (item_id,))
         if stock_update.rowcount != 1:
             db.rollback()
             await message.answer("Товар только что закончился. Обнови каталог.")
             return
-        cur = db.execute(
-            "INSERT INTO purchases(tg_id,item_id,title,price,status,created) VALUES(?,?,?,?,?,?)",
-            (message.from_user.id, item_id, item["title"], item["price"], "paid", now()),
-        )
-        db.execute(
-            "INSERT INTO wallet_ledger(tg_id,delta,reason,actor_id,created) VALUES(?,?,?,?,?)",
-            (message.from_user.id, -item["price"], f"purchase #{cur.lastrowid}: {item['title']}",
-             message.from_user.id, now()),
-        )
+        cur = db.execute("INSERT INTO purchases(tg_id,item_id,title,price,status,created,unit_id) VALUES(?,?,?,?,?,?,?)", (message.from_user.id, item_id, item["title"], item["price"], "paid", now(), unit["id"] if unit else None))
+        if unit:
+            db.execute("UPDATE item_stock_units SET status='sold',purchase_id=? WHERE id=? AND status='available'", (cur.lastrowid, unit["id"]))
+        db.execute("INSERT INTO wallet_ledger(tg_id,delta,reason,actor_id,created) VALUES(?,?,?,?,?)", (message.from_user.id, -item["price"], f"purchase #{cur.lastrowid}: {item['title']}", message.from_user.id, now()))
         db.commit()
-    await message.answer(
-        f"Заказ #{cur.lastrowid} оформлен.\n" +
-        (item["delivery"] or "Ожидай выдачи администратором.")
-    )
+    delivery = unit["secret"] if unit else (item["delivery"] or "Ожидай выдачи администратором.")
+    await message.answer(f"Заказ #{cur.lastrowid} оформлен.\n{html.escape(delivery)}")
+
+
 
 
 @dp.message(F.text == "🧾 Покупки")
