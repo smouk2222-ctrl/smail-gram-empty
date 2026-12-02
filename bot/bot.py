@@ -95,9 +95,18 @@ def init_db():
             charge_id TEXT PRIMARY KEY, payload TEXT NOT NULL UNIQUE,
             tg_id INTEGER NOT NULL, amount INTEGER NOT NULL, created TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS item_stock_units(
+            id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL, secret TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'available', purchase_id INTEGER UNIQUE,
+            created TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_stock_units_available ON item_stock_units(item_id,status,id);
         CREATE INDEX IF NOT EXISTS idx_purchases_user ON purchases(tg_id, id DESC);
         CREATE INDEX IF NOT EXISTS idx_ledger_user ON wallet_ledger(tg_id, id DESC);
         """)
+        purchase_columns = {row['name'] for row in db.execute('PRAGMA table_info(purchases)')}
+        if 'unit_id' not in purchase_columns:
+            db.execute('ALTER TABLE purchases ADD COLUMN unit_id INTEGER')
         # Backfill ledger once for databases created by the previous bot version.
         db.execute("""
             INSERT INTO wallet_ledger(tg_id,delta,reason,actor_id,created)
