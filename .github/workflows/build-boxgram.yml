@@ -1,0 +1,96 @@
+name: Build Boxgram Android APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-boxgram.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout Boxgram build configuration
+        uses: actions/checkout@v4
+
+      - name: Checkout OwpenGram Android client
+        uses: actions/checkout@v4
+        with:
+          repository: owpengram/owpengram-android-client
+          ref: main
+          path: android
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Fetch this server's public connection settings
+        working-directory: android
+        run: |
+          curl --fail --silent --show-error --max-time 20 \
+            http://31.77.11.26:2398/owpengram/server-info \
+            -o /tmp/boxgram-server-info.json
+          python3 - <<'PY'
+          import json, pathlib, re
+          info = json.loads(pathlib.Path('/tmp/boxgram-server-info.json').read_text())
+          pem = info.get('rsa_public_key_pem')
+          dc = int(info.get('dc_id', 0))
+          if not pem or dc < 1:
+              raise SystemExit('Server info did not contain rsa_public_key_pem and dc_id')
+          p = pathlib.Path('TMessagesProj/src/main/java/org/telegram/owpengram/OwpengramServers.java')
+          s = p.read_text()
+          s = re.sub(r'private static final String DEFAULT_HOST = "[^"]+";',
+                     'private static final String DEFAULT_HOST = "31.77.11.26";', s)
+          s = re.sub(r'private static final int\s+DEFAULT_PORT = \d+;',
+                     'private static final int DEFAULT_PORT = 2398;', s)
+          java_pem = 'static final String OWPENGRAM_RSA_KEY =\n' + ' +\n'.join(
+              '        "' + line.replace('\\', '\\\\').replace('"', '\\"') + ('\\n' if i < len(pem.splitlines())-1 else '') + '"'
+              for i, line in enumerate(pem.splitlines())
+          ) + ';'
+          s, n = re.subn(r'static final String OWPENGRAM_RSA_KEY =.*?;',
+                         java_pem, s, count=1, flags=re.S)
+          if n != 1:
+              raise SystemExit('Could not patch the built-in server RSA key')
+          s = re.sub(r's.mainDcId\s*=\s*1;', f's.mainDcId           = {dc};', s, count=1)
+          s = re.sub(r's.name\s*=\s*"OwpenGram";', 's.name               = "Boxgram";', s, count=1)
+          p.write_text(s)
+          print(f'Configured Boxgram server endpoint; DC {dc}; public key fetched.')
+          PY
+
+      - name: Brand app as Boxgram
+        working-directory: android
+        run: |
+          sed -i 's/^APP_PACKAGE=.*/APP_PACKAGE=com.boxgram.messenger/' gradle.properties
+          sed -i 's/<string name="AppName">[^<]*<\//<string name="AppName">Boxgram<\//' TMessagesProj/src/main/res/values/strings.xml
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK and CMake
+        run: |
+          sdkmanager "ndk;27.2.12479018" "cmake;3.22.1" "build-tools;36.0.0" "platforms;android-36"
+
+      - name: Build universal Boxgram APK
+        working-directory: android
+        env:
+          OWPENGRAM_BUILD: '0'
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace :TMessagesProj_AppStandalone:assembleAfatStandalone
+
+      - name: Upload Boxgram APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Boxgram-Android-APK
+          path: android/TMessagesProj_AppStandalone/build/outputs/apk/afat/standalone/app.apk
+          if-no-files-found: error
+          retention-days: 14
