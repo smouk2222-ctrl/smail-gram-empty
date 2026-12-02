@@ -11,7 +11,7 @@ A Telegram shop/login companion built with aiogram 3.15. Owpengram remains respo
 - Append-only wallet ledger for admin credits and purchases.
 - Purchase history and basic admin statistics.
 - Per-unit digital inventory with atomic reservation and automatic delivery after purchase (`/addstock`).
-- Idempotent admin refunds: restores the buyer's wallet and the exact reserved inventory unit in one SQLite write transaction.
+- Idempotent admin refunds: restores the buyer's wallet atomically; already delivered credentials are permanently retired and never resold.
 - Manual assignment of real, already-provisioned phone numbers.
 - OTP webhook endpoint with timestamped HMAC verification, replay window and duplicate-delivery handling.
 
@@ -60,7 +60,7 @@ Restrict permissions: `chmod 600 /opt/boxgram-bot/.env`.
 - `/credit TELEGRAM_ID AMOUNT`
 - `/assign TELEGRAM_ID REAL_PHONE`
 - `/addstock ITEM_ID|DELIVERY_DATA` — add one unique digital item to stock; it is delivered automatically to the next buyer.
-- `/refund ORDER_ID` — refund a paid order once; repeated requests do not credit the wallet again and the reserved unit returns to stock.
+- `/refund ORDER_ID` — refund a paid order once; repeated requests do not credit the wallet again; delivered credentials are retired rather than returned to stock.
 - `/stats`
 
 ## Database
