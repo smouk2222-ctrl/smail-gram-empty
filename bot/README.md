@@ -60,6 +60,8 @@ Restrict permissions: `chmod 600 /opt/boxgram-bot/.env`.
 - `/credit TELEGRAM_ID AMOUNT`
 - `/assign TELEGRAM_ID REAL_PHONE`
 - `/addstock ITEM_ID|DELIVERY_DATA` — add one unique digital item to stock; it is delivered automatically to the next buyer.
+- `/stock` — show item stock and digital-unit states (admin only).
+- `/orders` — show the latest 20 orders (admin only).
 - `/refund ORDER_ID` — refund a paid order once; repeated requests do not credit the wallet again; delivered credentials are retired rather than returned to stock.
 - `/stats`
 
